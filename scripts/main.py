@@ -1,4 +1,6 @@
 import argparse
+import os
+from pathlib import Path
 from classes.Encryption import Encryption
 from classes.Cleanup import Cleanup
 from classes.Decryption import Decryption
@@ -34,14 +36,23 @@ try:
         parser.add_argument('--mode',type=str, dest='mode',required=True,choices=['cleanup','encrypt','decrypt'])
         parser.add_argument('--file-types',type=str, dest='file_types',required=False,choices=[Paths.TYPE_DECRYPTED, Paths.TYPE_ENCRYPTED])
         parser.add_argument('--secret-holders-amount',type=int, dest='amount_of_secret_holders',required=False,choices=Encryption.getCoSecretHoldersRange(),help="Needed for creating of encryption meta data.")
-        parser.add_argument('--quota', type=int, dest='decryption_quota', choices=range(1,101),required=False)
+        parser.add_argument('--quota', type=int, dest='decryption_quota', choices=range(1,101),required=False,help="Needed for creating of encryption meta data.")
         parser.add_argument('--master-password',type=str, dest='master_password',required=False)
         parser.add_argument('--user-password',type=str, dest='user_password',required=False)
         parser.add_argument('--user',type=int, dest='user',choices=Encryption.getSecretHoldersRange(),required=False)
-        parser.add_argument('--add-user-information',type=bool, dest='add_user_information', default=False, required=False, action=argparse.BooleanOptionalAction, help="Add additional information to users.")
+        parser.add_argument('--add-user-information',dest='add_user_information', default=False, required=False, action=argparse.BooleanOptionalAction, help="Add additional information to users. Only used when the encrypted meta data is created.")
         parser.add_argument('--input-directory',type=str,dest='input_directory',required=False, help="The directory from which the data should be encrypted.")
-        parser.add_argument('--meta-data',type=bool, dest='meta_data', default=False, required=False, action=argparse.BooleanOptionalAction, help="When mode is encrypt and this flag is set, the encrypted meta data is created. When mode is decrypt and this flag is set the accumulated file will be decrypted.")
+        parser.add_argument('--meta-data',dest='meta_data', default=False, required=False, action=argparse.BooleanOptionalAction, help="When mode is encrypt and this flag is set, the encrypted meta data is created. When mode is decrypt and this flag is set the accumulated file will be decrypted.")
         args = parser.parse_args()
+        if args.mode == 'encrypt' and args.meta_data is False and args.input_directory is None:
+            parser.error("--mode encrypt needs --input-directory or --meta-data")
+        if args.mode == 'encrypt' and args.meta_data is True and None in (args.amount_of_secret_holders, args.decryption_quota):
+            parser.error("--meta-data needs --secret-holders-amount and --quota")
+        if args.mode == 'encrypt' and args.input_directory is not None and not os.path.isdir(args.input_directory):
+            parser.error("--input-directory is no directory: " + args.input_directory)
+        decrypted_folder = Path(paths.getDataFolderPath(Paths.TYPE_DECRYPTED)).resolve()
+        if args.mode == 'encrypt' and args.input_directory is not None and Path(args.input_directory).resolve().is_relative_to(decrypted_folder):
+            parser.error("--input-directory lies in " + str(decrypted_folder) + ", which every call empties first. Move your files elsewhere.")
 
         print("Application started.")
         print("To leave the appplication use the key kombination: <<Ctr>> + <<Alt>> + <<C>>")
@@ -158,18 +169,17 @@ try:
                 master_password = getpass()
             else:
                 master_password = args.master_password
-            encrypt = Encryption(cli,paths,args.amount_of_secret_holders, args.decryption_quota, master_password)
-            if args.add_user_information is True:
-                for user_id in encrypt.user_mapped_data:
-                    for label in ['name','phone','email','address','notes']:
-                        print("Enter attribut <<" + label + ">> for user <<" + user_id+ ">>:" )
-                        encrypt.addInformationToUser(user_id, label, str(input()))
-            encrypt.compileData()
+            encrypt = Encryption(cli,paths,master_password)
             if args.meta_data is True:
-                print('Cleaning up encrypted meta data.')
-                cleanup.cleanupMetaData(Paths.TYPE_ENCRYPTED)
+                encrypt.initializeSecretHolders(args.amount_of_secret_holders, args.decryption_quota)
+                if args.add_user_information is True:
+                    for user_id in encrypt.user_mapped_data:
+                        for label in ['name','phone','email','address','notes']:
+                            print("Enter attribut <<" + label + ">> for user <<" + user_id+ ">>:" )
+                            encrypt.addInformationToUser(user_id, label, str(input()))
+                encrypt.compileData()
                 print("Create and encrypt meta data.")
-                encrypt.encryptMetaData()
+                encrypt.replaceMetaData()
             if args.input_directory is not None:
                 print("Encrypt main data.")
                 encrypt.encryptMainData(args.input_directory)

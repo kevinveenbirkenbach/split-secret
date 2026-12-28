@@ -3,6 +3,10 @@ import string
 import math
 import re
 import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 from .Paths import Paths
 import shlex
 
@@ -15,16 +19,18 @@ class Encryption():
     MAXIMUM_SECRET_HOLDERS = 9
     MINIMUM_SECRET_HOLDERS = 2
     
-    def __init__(self, cli, paths, amount_of_secret_holders, decryption_quota,master_password):
+    def __init__(self, cli, paths, master_password):
+        self.master_password = master_password
+        self.cli = cli
+        self.paths = paths
+
+    def initializeSecretHolders(self, amount_of_secret_holders, decryption_quota):
         self.amount_of_secret_holders = amount_of_secret_holders
         self.decryption_quota = decryption_quota
-        self.master_password = master_password
         self.quota_factor=self.decryption_quota/100
         self.group_members_amount=math.ceil(self.amount_of_secret_holders * self.quota_factor)
         self.initializeUserData()
         self.initializeGroupData()
-        self.cli = cli
-        self.paths = paths
     
     def initializeUserData(self):
         self.user_mapped_data = {}
@@ -144,9 +150,51 @@ class Encryption():
         self.deleteDecryptedAccumulatedFile()
         
     def encryptMainData(self,input_directory):
-        self.cli.executeCommand('tar -C"' + input_directory + '" -cvzf - ./ | gpg -c --batch --passphrase ' + shlex.quote(self.master_password) + ' > "' + self.paths.getEncryptedMainDataFile() + '"')
-    
+        archive = Path(self.paths.getEncryptedMainDataFile())
+        unfinished = archive.with_name(archive.name + '.unfinished')
+        with unfinished.open('wb') as output:
+            tar = subprocess.Popen(['tar', '-C', input_directory, '-czf', '-', './'], stdout=subprocess.PIPE)
+            gpg = subprocess.run(['gpg', '-c', '--batch', '--passphrase', self.master_password], stdin=tar.stdout, stdout=output, check=False)
+            tar.stdout.close()
+        if tar.wait() or gpg.returncode:
+            unfinished.unlink()
+            raise Exception("The main data was not encrypted, an archive of before is unchanged.")
+        unfinished.replace(archive)
+
     def encryptMetaData(self):
         self.encryptUserFile()
         self.encryptGroupFiles()
         self.encryptAccumulatedFile()
+
+    def getMetaDataFiles(self, folder):
+        return [file for pattern in ('user_files/*', 'group_files/*', 'accumulated.json.gpg') for file in folder.glob(pattern)]
+
+    def copyMetaData(self, source, target):
+        for file in self.getMetaDataFiles(source):
+            destination = target / file.relative_to(source)
+            destination.parent.mkdir(exist_ok=True)
+            shutil.copy2(file, destination)
+
+    def deleteMetaData(self, folder):
+        for file in reversed(self.getMetaDataFiles(folder)):
+            file.unlink()
+
+    def replaceMetaData(self):
+        encrypted = Path(self.paths.getDataFolderPath(Paths.TYPE_ENCRYPTED))
+        interrupted = next(encrypted.glob('previous-*'), None)
+        if interrupted:
+            raise Exception("An earlier run was interrupted and left copies of the former meta data in " + str(interrupted.resolve()) + ". When accumulated.json.gpg lies beside that folder and opens with the master password, the files beside it are complete: delete the folder. Otherwise the copies are complete: delete accumulated.json.gpg and every file in user_files and group_files beside the folder, move the copies to their places, then delete the folder.")
+        for unfinished in encrypted.glob('copying-*'):
+            shutil.rmtree(unfinished)
+        copying = Path(tempfile.mkdtemp(prefix='copying-', dir=encrypted))
+        self.copyMetaData(encrypted, copying)
+        previous = copying.rename(encrypted / copying.name.replace('copying-', 'previous-'))
+        try:
+            self.deleteMetaData(encrypted)
+            self.encryptMetaData()
+        except BaseException:
+            self.deleteMetaData(encrypted)
+            self.copyMetaData(previous, encrypted)
+            shutil.rmtree(previous)
+            raise
+        shutil.rmtree(previous)
