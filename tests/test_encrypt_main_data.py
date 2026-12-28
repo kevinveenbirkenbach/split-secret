@@ -33,11 +33,33 @@ class EncryptMainData(unittest.TestCase):
         self.source.mkdir()
         (self.source / "note.txt").write_text("the treasure is buried here\n")
         self.archive = self.tool / "data/encrypted/main_data.tar.gz.gpg"
+        self.programs = root / "programs"
+        self.programs.mkdir()
+        self.fails_at = ""
+
+    def fail_when_called_with(self, program, word):
+        broken = self.programs / program
+        shutil.copyfile(Path(__file__).parent / "fixtures/failing-program.sh", broken)
+        broken.chmod(0o700)
+        self.fails_at = word
+
+    def encrypted_files(self):
+        folder = self.archive.parent
+        return {
+            path.relative_to(folder): path.read_bytes()
+            for path in folder.rglob("*")
+            if path.is_file()
+        }
 
     def run_gpg_tool(self, *command, **options):
         return subprocess.run(
             command,
-            env={**os.environ, "GNUPGHOME": str(self.keys)},
+            env={
+                **os.environ,
+                "FAILS_AT": self.fails_at,
+                "GNUPGHOME": str(self.keys),
+                "PATH": f"{self.programs}:{os.environ['PATH']}",
+            },
             check=False,
             capture_output=True,
             **options,
@@ -108,6 +130,75 @@ class EncryptMainData(unittest.TestCase):
                     f"--input-directory is no directory: {wrong}", result.stderr
                 )
                 self.assertEqual(self.archive.read_bytes(), b"the archive of before")
+
+    def test_a_failure_while_packing_or_encrypting_keeps_the_archive_of_before(self):
+        for program, word in (("tar", "-czf"), ("gpg", "-c")):
+            with self.subTest(program=program):
+                self.archive.write_bytes(b"the archive of before")
+                before = self.encrypted_files()
+                self.fail_when_called_with(program, word)
+                result = self.sisec("--input-directory", str(self.source))
+                (self.programs / program).unlink()
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(self.encrypted_files(), before)
+
+    def test_the_folder_every_call_empties_is_no_input(self):
+        folder = self.tool / "data/decrypted/main_data"
+        folder.mkdir()
+        note = folder / "note.txt"
+        note.write_text("still here\n")
+        result = self.sisec("--input-directory", str(folder))
+
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertEqual(note.read_text(), "still here\n")
+        self.assertFalse(self.archive.exists())
+
+    def test_a_failure_in_new_meta_data_keeps_the_meta_data_of_before(self):
+        shares = ("--meta-data", "--quota", "50", "--secret-holders-amount")
+        first = self.sisec(*shares, "4")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        before = self.encrypted_files()
+        self.fail_when_called_with("gpg", "accumulated")
+        result = self.sisec(*shares, "3")
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.encrypted_files(), before)
+
+    def test_new_meta_data_leaves_no_file_of_a_former_holder(self):
+        shares = ("--meta-data", "--quota", "50", "--secret-holders-amount")
+        self.sisec(*shares, "4")
+        self.assertEqual(self.encrypted_for("user_files"), set("1234"))
+        result = self.sisec(*shares, "2")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.encrypted_for("user_files"), set("12"))
+        self.assertEqual(list(self.archive.parent.glob("previous-*")), [])
+
+    def test_what_an_interrupted_run_left_is_named_and_kept(self):
+        left = self.archive.parent / "previous-run"
+        left.mkdir()
+        (left / "accumulated.json.gpg").write_bytes(b"the meta data of before")
+        before = self.encrypted_files()
+        result = self.sisec(
+            "--meta-data", "--secret-holders-amount", "3", "--quota", "50"
+        )
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(str(left), result.stderr)
+        self.assertEqual(self.encrypted_files(), before)
+
+    def test_half_a_copy_of_an_interrupted_run_is_thrown_away(self):
+        half = self.archive.parent / "copying-run/user_files"
+        half.mkdir(parents=True)
+        (half / "1.json.gpg").write_bytes(b"half of the meta data of before")
+        result = self.sisec(
+            "--meta-data", "--secret-holders-amount", "3", "--quota", "50"
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.encrypted_for("user_files"), set("123"))
+        self.assertFalse(half.parent.exists())
 
     def test_meta_data_names_a_missing_amount_or_quota(self):
         for given in ([], ["--quota", "50"], ["--secret-holders-amount", "3"]):

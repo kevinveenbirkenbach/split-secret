@@ -1,5 +1,6 @@
 import argparse
 import os
+from pathlib import Path
 from classes.Encryption import Encryption
 from classes.Cleanup import Cleanup
 from classes.Decryption import Decryption
@@ -49,6 +50,9 @@ try:
             parser.error("--meta-data needs --secret-holders-amount and --quota")
         if args.mode == 'encrypt' and args.input_directory is not None and not os.path.isdir(args.input_directory):
             parser.error("--input-directory is no directory: " + args.input_directory)
+        decrypted_folder = Path(paths.getDataFolderPath(Paths.TYPE_DECRYPTED)).resolve()
+        if args.mode == 'encrypt' and args.input_directory is not None and Path(args.input_directory).resolve().is_relative_to(decrypted_folder):
+            parser.error("--input-directory lies in " + str(decrypted_folder) + ", which every call empties first. Move your files elsewhere.")
 
         print("Application started.")
         print("To leave the appplication use the key kombination: <<Ctr>> + <<Alt>> + <<C>>")
@@ -174,10 +178,8 @@ try:
                             print("Enter attribut <<" + label + ">> for user <<" + user_id+ ">>:" )
                             encrypt.addInformationToUser(user_id, label, str(input()))
                 encrypt.compileData()
-                print('Cleaning up encrypted meta data.')
-                cleanup.cleanupMetaData(Paths.TYPE_ENCRYPTED)
                 print("Create and encrypt meta data.")
-                encrypt.encryptMetaData()
+                encrypt.replaceMetaData()
             if args.input_directory is not None:
                 print("Encrypt main data.")
                 encrypt.encryptMainData(args.input_directory)
