@@ -15,16 +15,18 @@ class Encryption():
     MAXIMUM_SECRET_HOLDERS = 9
     MINIMUM_SECRET_HOLDERS = 2
     
-    def __init__(self, cli, paths, amount_of_secret_holders, decryption_quota,master_password):
+    def __init__(self, cli, paths, master_password):
+        self.master_password = master_password
+        self.cli = cli
+        self.paths = paths
+
+    def initializeSecretHolders(self, amount_of_secret_holders, decryption_quota):
         self.amount_of_secret_holders = amount_of_secret_holders
         self.decryption_quota = decryption_quota
-        self.master_password = master_password
         self.quota_factor=self.decryption_quota/100
         self.group_members_amount=math.ceil(self.amount_of_secret_holders * self.quota_factor)
         self.initializeUserData()
         self.initializeGroupData()
-        self.cli = cli
-        self.paths = paths
     
     def initializeUserData(self):
         self.user_mapped_data = {}
@@ -144,7 +146,7 @@ class Encryption():
         self.deleteDecryptedAccumulatedFile()
         
     def encryptMainData(self,input_directory):
-        self.cli.executeCommand('tar -C"' + input_directory + '" -cvzf - ./ | gpg -c --batch --passphrase ' + shlex.quote(self.master_password) + ' > "' + self.paths.getEncryptedMainDataFile() + '"')
+        self.cli.executeCommand('tar -C ' + shlex.quote(input_directory) + ' -cvzf - ./ | gpg -c --batch --passphrase ' + shlex.quote(self.master_password) + ' > "' + self.paths.getEncryptedMainDataFile() + '"')
     
     def encryptMetaData(self):
         self.encryptUserFile()

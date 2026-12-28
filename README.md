@@ -63,6 +63,12 @@ Washington D.C.
 EOL
 ```
 
+### Encrypt Main Data
+Encrypt the files of a directory with the master password. The amount of secret holders and the quota belong to the meta data, so this call needs neither:
+```bash
+sisec --mode encrypt --master-password "your_master_password" --input-directory "/path/to/your/files"
+```
+
 ### Decrypt Meta Data File
 To decrypt the accumulated metadata file:
 ```bash
