@@ -1,9 +1,11 @@
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from itertools import combinations
 from pathlib import Path
@@ -36,11 +38,17 @@ class EncryptMainData(unittest.TestCase):
         self.programs = root / "programs"
         self.programs.mkdir()
         self.fails_at = ""
+        self.other_programs = os.environ["PATH"]
+        self.started = root / "started"
+        self.started.mkdir()
+
+    def replace_program(self, program, fixture):
+        replaced = self.programs / program
+        shutil.copyfile(Path(__file__).parent / "fixtures" / fixture, replaced)
+        replaced.chmod(0o700)
 
     def fail_when_called_with(self, program, word):
-        broken = self.programs / program
-        shutil.copyfile(Path(__file__).parent / "fixtures/failing-program.sh", broken)
-        broken.chmod(0o700)
+        self.replace_program(program, "failing-program.sh")
         self.fails_at = word
 
     def encrypted_files(self):
@@ -51,22 +59,26 @@ class EncryptMainData(unittest.TestCase):
             if path.is_file()
         }
 
+    def environment(self):
+        return {
+            **os.environ,
+            "FAILS_AT": self.fails_at,
+            "GNUPGHOME": str(self.keys),
+            "PATH": f"{self.programs}:{self.other_programs}",
+            "STARTED": str(self.started),
+        }
+
     def run_gpg_tool(self, *command, **options):
         return subprocess.run(
             command,
-            env={
-                **os.environ,
-                "FAILS_AT": self.fails_at,
-                "GNUPGHOME": str(self.keys),
-                "PATH": f"{self.programs}:{os.environ['PATH']}",
-            },
+            env=self.environment(),
             check=False,
             capture_output=True,
             **options,
         )
 
-    def sisec(self, *arguments):
-        return self.run_gpg_tool(
+    def sisec_command(self, *arguments):
+        return [
             sys.executable,
             str(self.tool / "scripts/main.py"),
             "--mode",
@@ -74,8 +86,14 @@ class EncryptMainData(unittest.TestCase):
             "--master-password",
             PASSWORD,
             *arguments,
+        ]
+
+    def sisec(self, *arguments, **options):
+        return self.run_gpg_tool(
+            *self.sisec_command(*arguments),
             text=True,
             stdin=subprocess.DEVNULL,
+            **options,
         )
 
     def decrypted_note(self):
@@ -142,6 +160,65 @@ class EncryptMainData(unittest.TestCase):
 
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(self.encrypted_files(), before)
+
+    def test_a_gpg_that_cannot_start_leaves_neither_an_unfinished_archive_nor_tar(self):
+        self.archive.write_bytes(b"the archive of before")
+        before = self.encrypted_files()
+        self.replace_program("tar", "hanging-program.sh")
+        for program in ("touch", "sleep"):
+            (self.programs / program).symlink_to(shutil.which(program))
+        self.other_programs = str(self.programs)
+        try:
+            result = self.sisec("--input-directory", str(self.source), timeout=10)
+        finally:
+            self.other_programs = os.environ["PATH"]
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("No such file or directory: 'gpg'", result.stderr)
+        self.assertEqual(self.encrypted_files(), before)
+
+    def test_a_gpg_that_fails_ends_a_tar_that_still_runs(self):
+        self.archive.write_bytes(b"the archive of before")
+        before = self.encrypted_files()
+        self.replace_program("tar", "hanging-program.sh")
+        self.fail_when_called_with("gpg", "-c")
+        result = self.sisec("--input-directory", str(self.source), timeout=10)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("an archive of before is unchanged", result.stderr)
+        self.assertEqual(self.encrypted_files(), before)
+
+    def test_an_interruption_leaves_neither_an_unfinished_archive_nor_tar(self):
+        self.archive.write_bytes(b"the archive of before")
+        before = self.encrypted_files()
+        for program in ("tar", "gpg"):
+            self.replace_program(program, "hanging-program.sh")
+        with subprocess.Popen(
+            self.sisec_command("--input-directory", str(self.source)),
+            env=self.environment(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        ) as sisec:
+            deadline = time.monotonic() + 10
+            while len(list(self.started.iterdir())) < 2:
+                self.assertLess(time.monotonic(), deadline, "tar and gpg did not start")
+                time.sleep(0.05)
+            sisec.send_signal(signal.SIGINT)
+            output, _ = sisec.communicate(timeout=10)
+
+        self.assertIn("Program interrupted by user.", output)
+        self.assertEqual(self.encrypted_files(), before)
+
+    def test_a_program_of_a_killed_run_cannot_write_into_the_next_archive(self):
+        with self.archive.with_name(f"{self.archive.name}.unfinished").open("wb") as output_of_the_killed_run:
+            result = self.sisec("--input-directory", str(self.source))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            archive = self.archive.read_bytes()
+            output_of_the_killed_run.write(b"written late")
+            output_of_the_killed_run.flush()
+            self.assertEqual(self.archive.read_bytes(), archive)
 
     def test_the_folder_every_call_empties_is_no_input(self):
         folder = self.tool / "data/decrypted/main_data"

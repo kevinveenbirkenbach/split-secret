@@ -152,14 +152,33 @@ class Encryption():
     def encryptMainData(self,input_directory):
         archive = Path(self.paths.getEncryptedMainDataFile())
         unfinished = archive.with_name(archive.name + '.unfinished')
-        with unfinished.open('wb') as output:
+        unfinished.unlink(missing_ok=True)
+        try:
+            if not self.packAndEncrypt(input_directory, unfinished):
+                raise Exception("The main data was not encrypted, an archive of before is unchanged.")
+            unfinished.replace(archive)
+        except BaseException:
+            unfinished.unlink(missing_ok=True)
+            raise
+
+    '''
+    input_directory: Folder that tar packs.
+    encrypted_file: File that receives what gpg encrypts.
+    Returns whether tar and gpg both succeeded. Neither of them runs any longer afterwards, also after an error or an interruption.
+    '''
+    def packAndEncrypt(self,input_directory,encrypted_file):
+        encrypted = False
+        with encrypted_file.open('wb') as output:
             tar = subprocess.Popen(['tar', '-C', input_directory, '-czf', '-', './'], stdout=subprocess.PIPE)
-            gpg = subprocess.run(['gpg', '-c', '--batch', '--passphrase', self.master_password], stdin=tar.stdout, stdout=output, check=False)
-            tar.stdout.close()
-        if tar.wait() or gpg.returncode:
-            unfinished.unlink()
-            raise Exception("The main data was not encrypted, an archive of before is unchanged.")
-        unfinished.replace(archive)
+            try:
+                gpg = subprocess.run(['gpg', '-c', '--batch', '--passphrase', self.master_password], stdin=tar.stdout, stdout=output, check=False)
+                encrypted = gpg.returncode == 0
+            finally:
+                tar.stdout.close()
+                if not encrypted:
+                    tar.terminate()
+                tar.wait()
+        return encrypted and tar.returncode == 0
 
     def encryptMetaData(self):
         self.encryptUserFile()
